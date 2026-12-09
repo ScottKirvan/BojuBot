@@ -2566,3 +2566,10 @@
   color: var(--text-faint);
   font-style: italic;
 }
+
+/* Under the input: Enter was pressed while a reply runs (#466) */
+.bojubot-busy-hint {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  padding: 2px 4px;
+}

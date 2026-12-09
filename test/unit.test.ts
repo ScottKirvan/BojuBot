@@ -1923,7 +1923,7 @@ describe('SessionCoordinator renameActiveSession', () => {
 });
 
 describe('SessionCoordinator reentrancy guard', () => {
-  test('send() rejects a new turn while one is already in flight, and allows one after it clears', async () => {
+  test('send() refuses a new turn while one is in flight (returning false, no turn:error), and accepts one after it clears', async () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'bojubot-coord-test-'));
     try {
       const coordinator = new SessionCoordinator(makeTestHost(sessionsDir));
@@ -1932,12 +1932,13 @@ describe('SessionCoordinator reentrancy guard', () => {
 
       assert.equal(coordinator.isBusy, false, 'idle before any send()');
 
-      coordinator.send('first prompt');
+      assert.equal(coordinator.send('first prompt'), true);
       assert.equal(coordinator.isBusy, true, 'busy immediately after send() spawns a process');
 
-      coordinator.send('second prompt — should be rejected');
-      assert.equal(errors.length, 1, 'second send() while busy must be rejected, not spawn a process');
-      assert.match(errors[0], /already in progress/);
+      // A refusal goes back to the caller only: as turn:error the panel would
+      // write it into the running turn's bubble (#466)
+      assert.equal(coordinator.send('second prompt — should be refused'), false);
+      assert.equal(errors.length, 0, 'a refused send() emits no turn:error');
 
       // Wait for the first (real, if short-lived) process to close so onDone clears _activeProc.
       await new Promise<void>((resolve, reject) => {
@@ -1946,8 +1947,8 @@ describe('SessionCoordinator reentrancy guard', () => {
       });
       assert.equal(coordinator.isBusy, false, 'idle again once the process closes');
 
-      coordinator.send('third prompt — should be accepted now that the coordinator is idle');
-      assert.equal(errors.length, 1, 'no new rejection once the previous turn has cleared');
+      assert.equal(coordinator.send('third prompt — should be accepted now that the coordinator is idle'), true);
+      assert.equal(errors.length, 0, 'no error once the previous turn has cleared');
       coordinator.cancel();
       // Give the killed process (and Windows' handle on the tmp dir as its cwd) a moment
       // to release before cleanup — best-effort either way, this is just a tmp dir.
