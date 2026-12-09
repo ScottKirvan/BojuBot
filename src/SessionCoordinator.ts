@@ -612,13 +612,18 @@ export class SessionCoordinator {
    * @param firstUserInput  Raw user input used for session title generation on
    *                        the first turn of a new session. Omit for inject turns.
    */
-  send(prompt: string, firstUserInput?: string): void {
+  /**
+   * Start a turn. Returns false, and changes nothing, when a turn's process is
+   * still running: the caller cleans up its own bubble. A refusal is never sent
+   * as `turn:error`, which the panel would write into the running turn's bubble (#466).
+   */
+  send(prompt: string, firstUserInput?: string): boolean {
     if (this._activeProc) {
       // A previous turn's process is still running — starting another here would spawn
       // a second `claude --resume <id>` against the same session transcript concurrently,
       // racing both processes' file writes and orphaning the first from cancel().
-      this.emit('turn:error', 'A turn is already in progress — wait for it to finish or cancel it first.');
-      return;
+      log('SessionCoordinator: send refused, a turn is already running');
+      return false;
     }
 
     // The session this turn runs for. Its result is saved here even if the panel
@@ -628,7 +633,7 @@ export class SessionCoordinator {
     const binary = this.host.getBinaryPath(turnSession.backend);
     if (!binary) {
       this.emit('turn:error', `${sentenceStart(backend.cliPhrase)} wasn't found.`);
-      return;
+      return true;
     }
 
     // No session open yet (send() before startNewSession/loadSession): the mode this
@@ -659,7 +664,7 @@ export class SessionCoordinator {
       this._activeProc = proc;
     } catch (e) {
       this.emit('turn:error', `Failed to start ${backend.cliPhrase}: ${e}`);
-      return;
+      return true;
     }
 
     this.emit('turn:start');
@@ -756,6 +761,7 @@ export class SessionCoordinator {
       this.emit('turn:error', err.message);
       this._releaseTurnEndWaiters();
     });
+    return true;
   }
 
   // ── Private helpers ────────────────────────────────────────────────────────

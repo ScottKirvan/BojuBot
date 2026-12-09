@@ -200,6 +200,8 @@ Searching notes and finding files by name are only in [beta builds](./beta-build
 
 Depending on what the agent needs, the result either appears as a card in the chat (click a note to open it) or goes straight back to the agent so it can carry on answering. Searching and listing work this way with both agents, including in Read only and Standard, where the agent's own shell commands for searching are blocked. They don't work in Chat only, where BojuBot shares nothing about your vault (see [Chat only](./permissions.md#chat-only)).
 
+While BojuBot fetches the results for the agent ("Processing vault data…"), the reply is still running: **Stop** ends it there, and a message you send waits in the box (a note under it says why) until the reply finishes.
+
 ---
 
 ## Running Obsidian Commands

@@ -182,6 +182,15 @@ export class ClaudeView extends ItemView {
   plugin: BojuBotPlugin;
   private coordinator: SessionCoordinator;
   private _activeTurnEls: ActiveTurnElements | null = null;
+  /** True from Send until the whole reply has ended: its turn, any vault-query
+   *  follow-up turns, and a permission request's wait. No agent process runs in
+   *  the gaps between them, so coordinator.isBusy alone isn't enough (#466). */
+  private _replying = false;
+  /** Drops a vault-query follow-up that hasn't been sent yet (Stop in the gap, #466). */
+  private _cancelPendingFollowUp: (() => void) | null = null;
+  /** The note under the input when Enter is pressed while a reply runs (#466). */
+  private busyHintEl: HTMLElement | null = null;
+  private busyHintTimer: number | null = null;
   /** True while a reply is being stopped so the panel can switch session: the
    *  stopped turn must not start a follow-up turn (vault inject, permission retry). */
   private _stoppingForSwitch = false;
@@ -751,7 +760,7 @@ export class ClaudeView extends ItemView {
   /** True when loading another session here loses nothing: an untouched new
    *  session, nothing running, nothing typed. */
   isReusable(): boolean {
-    return this.initialized && !this.setupShown && !this.coordinator.sessionId && !this.coordinator.isBusy && !this.inputEl?.value.trim();
+    return this.initialized && !this.setupShown && !this.coordinator.sessionId && !this.isBusy && !this.inputEl?.value.trim();
   }
 
   /** No conversation yet in this panel. */
@@ -874,6 +883,8 @@ export class ClaudeView extends ItemView {
       cls: 'bojubot-input',
       attr: { placeholder: `Ask ${this.plugin.brand.name}…`, rows: '3' },
     });
+    this.busyHintEl = inputArea.createDiv({ cls: 'bojubot-busy-hint', attr: { role: 'status' } });
+    this.busyHintEl.hide();
 
     const inputToolbar = inputArea.createDiv({ cls: 'bojubot-input-toolbar' });
 
@@ -913,7 +924,7 @@ export class ClaudeView extends ItemView {
 
     this.sendBtn.addEventListener('click', () => {
       if (this.sendBtn.dataset.state === 'running') {
-        this.coordinator.cancel();
+        this.stopReply();
       } else {
         void this.handleSend();
       }
@@ -1043,6 +1054,7 @@ export class ClaudeView extends ItemView {
     this.closed = true;
     if (this.initTimer !== null) window.clearTimeout(this.initTimer);
     // Closing the tab ends its reply: nothing would be left to show or save it
+    this._cancelPendingFollowUp?.();
     if (this.coordinator.isBusy) this.coordinator.cancel();
     this.plugin.refreshSessionsViews();
   }
@@ -1097,7 +1109,7 @@ export class ClaudeView extends ItemView {
     // other mode (#406), or Antigravity out of Chat only (#403): the session
     // keeps its own mode and a new session starts in the picked one.
     if (this.coordinator.modeNeedsNewSession(mode)) {
-      if (this.coordinator.isBusy) {
+      if (this.isBusy) {
         // The next send makes the switch (handleSend).
         this.pendingNewSessionMode = mode;
         new Notice(modeChangeNotice(mode, this.coordinator.backend.name, true), 8000);
@@ -1233,7 +1245,7 @@ export class ClaudeView extends ItemView {
    * runs straight away.
    */
   private guardSessionChange(change: () => void | Promise<void>, action: StopReplyAction = 'switch'): void {
-    if (!this.coordinator.isBusy) {
+    if (!this.isBusy) {
       void change();
       return;
     }
@@ -1249,6 +1261,11 @@ export class ClaudeView extends ItemView {
 
   private async stopReplyThen(change: () => void | Promise<void>, action: StopReplyAction = 'switch'): Promise<void> {
     this._stoppingForSwitch = true;
+    // A follow-up not yet sent won't start, and the panel is free again
+    if (this._cancelPendingFollowUp) {
+      this._cancelPendingFollowUp();
+      this.abandonTurn('Interrupted.');
+    }
     let timer: number | undefined;
     let stopped: boolean;
     try {
@@ -1268,7 +1285,7 @@ export class ClaudeView extends ItemView {
   }
 
   auditMemoryFile(): void {
-    if (this.coordinator.isBusy) {
+    if (this.isBusy) {
       // Keep this reply running; audit in a new tab
       void this.plugin.openChatTab({ blank: true }, this.leaf).then(view => view?.auditMemoryFile());
       return;
@@ -1325,7 +1342,7 @@ export class ClaudeView extends ItemView {
   /** Start a new session in the panel. While a reply is running here it keeps
    *  running, and the new session opens in a new tab instead (#399). */
   startNewSession(custom?: CustomSessionOptions) {
-    if (this.coordinator.isBusy) {
+    if (this.isBusy) {
       void this.plugin.newSession({ custom, forceNewTab: true, near: this.leaf });
       return;
     }
@@ -1516,14 +1533,30 @@ export class ClaudeView extends ItemView {
     }).open();
   }
 
-  /** True while this panel's session has a reply running. */
+  /** True while this panel's session has a reply running, including the gaps
+   *  between its turns where no agent process runs (#466). */
   get isReplying(): boolean {
-    return this.coordinator.isBusy;
+    return this.isBusy;
   }
 
   /** Stop the running reply, as the Stop button does. The reply so far stays with the session. */
   stopReply(): void {
-    if (this.coordinator.isBusy) this.coordinator.cancel();
+    if (this.coordinator.isBusy) {
+      this.coordinator.cancel();
+      return;
+    }
+    // Between turns: a vault-query follow-up that hasn't been sent yet (#466)
+    if (this._cancelPendingFollowUp) {
+      this._cancelPendingFollowUp();
+      this.abandonTurn('Interrupted.');
+      return;
+    }
+    // Marked busy with nothing left to stop (a send that failed before its
+    // turn started): Stop always frees the panel
+    if (this._replying) {
+      if (this._activeTurnEls) this.abandonTurn('Interrupted.');
+      else this.setSendState(false);
+    }
   }
 
   exportConversation() {
@@ -1715,9 +1748,10 @@ export class ClaudeView extends ItemView {
     return this.coordinator.sessionFileId;
   }
 
-  /** True while a turn is running in this panel. */
+  /** True while a reply is in progress in this panel: a turn running, or a
+   *  vault-query follow-up or permission request still to come (#466). */
   get isBusy(): boolean {
-    return this.coordinator.isBusy;
+    return this._replying || this.coordinator.isBusy;
   }
 
   /** A session was renamed elsewhere (the Sessions panel). */
@@ -1838,6 +1872,8 @@ export class ClaudeView extends ItemView {
   }
 
   private setSendState(running: boolean) {
+    this._replying = running;
+    if (!running) this.hideBusyHint();
     this.sendBtn.dataset.state = running ? 'running' : '';
     this.sendBtn.disabled = false;
     setIcon(this.sendBtn, running ? 'square' : 'arrow-up');
@@ -1848,8 +1884,10 @@ export class ClaudeView extends ItemView {
     const prompt = this.inputEl.value.trim();
     if (!prompt) return;
 
-    if (this.coordinator.isBusy) {
-      new Notice(`${this.plugin.brand.name}: a turn is already running — wait for it to finish or press stop first.`);
+    // The whole reply counts, including the gaps with no agent process running
+    // (vault-query follow-ups, a permission request): your text stays put (#466)
+    if (this.isBusy) {
+      this.showBusyHint();
       return;
     }
 
@@ -2043,7 +2081,42 @@ export class ClaudeView extends ItemView {
       turnInputTokens: 0, turnCacheTokens: 0, turnOutputTokens: 0, apiError: null, thanked: false,
       unlock, isInjectTurn: false, queryRound: 0,
     };
-    this.coordinator.send(finalPrompt, prompt);
+    if (!this.coordinator.send(finalPrompt, prompt)) {
+      this.abandonTurn('A reply was still running, so this message wasn\'t sent.');
+    }
+  }
+
+  /** Under the input: why Enter didn't send. Hidden again when the reply ends. */
+  private showBusyHint(): void {
+    const el = this.busyHintEl;
+    if (!el) return;
+    el.setText('A reply is still running. Send again when it finishes, or press stop.');
+    el.show();
+    if (this.busyHintTimer !== null) window.clearTimeout(this.busyHintTimer);
+    this.busyHintTimer = window.setTimeout(() => this.hideBusyHint(), 6000);
+  }
+
+  private hideBusyHint(): void {
+    if (this.busyHintTimer !== null) window.clearTimeout(this.busyHintTimer);
+    this.busyHintTimer = null;
+    this.busyHintEl?.hide();
+  }
+
+  /**
+   * End the current turn's bubble without a reply: no agent process will answer
+   * it (a refused send, or a follow-up stopped before it started). Says why in
+   * the chat and unlocks the panel.
+   */
+  private abandonTurn(reason: string): void {
+    const turn = this._activeTurnEls;
+    if (!turn) return;
+    this.cancelTextFrame(turn);
+    this._activeTurnEls = null;
+    turn.statusEl.remove();
+    if (!turn.accumulated) turn.responseGroupEl.remove();
+    this.appendMessage('system', reason);
+    this.applyStatus({ type: 'turn-end', visible: this.plugin.isChatVisible(this) });
+    turn.unlock();
   }
 
   /**
@@ -2724,14 +2797,27 @@ export class ClaudeView extends ItemView {
     // A search reads notes, so the results can take a moment: send them only to
     // the session that asked, in a panel that's still open.
     const fileId = this.coordinator.sessionFileId;
+    // Until the results are sent no agent process is running, so Stop ends the reply here (#466)
+    let cancelled = false;
+    const cancel = () => {
+      cancelled = true;
+      this._cancelPendingFollowUp = null;
+    };
+    this._cancelPendingFollowUp = cancel;
     void pending.then(results => {
+      if (cancelled) return;
+      cancel();
       if (this.closed || this.coordinator.sessionFileId !== fileId) {
         log('Vault query follow-up dropped: the panel closed or switched session');
         unlock();
         return;
       }
-      this.coordinator.send(buildInjectMessage(results));
+      if (!this.coordinator.send(buildInjectMessage(results))) {
+        this.abandonTurn('The vault query results weren\'t sent: another reply was running.');
+      }
     }).catch((e: unknown) => {
+      if (cancelled) return;
+      cancel();
       warn('Vault query follow-up failed:', e);
       unlock();
     });
@@ -3153,7 +3239,7 @@ export class ClaudeView extends ItemView {
    */
   private async onModelPicked(id: BackendId, model: ModelOption): Promise<void> {
     const c = this.coordinator;
-    const action = modelPickAction({ sessionBackend: c.backendId, pickedBackend: id, hasConversation: !!c.sessionId, busy: c.isBusy });
+    const action = modelPickAction({ sessionBackend: c.backendId, pickedBackend: id, hasConversation: !!c.sessionId, busy: this.isBusy });
     const backend = this.plugin.getBackend(id);
 
     // The session's permission mode carries over, or the nearest one with less
@@ -3236,7 +3322,7 @@ export class ClaudeView extends ItemView {
       backend: id,
     };
     new Notice(message, 8000);
-    if (c.isBusy) {
+    if (this.isBusy) {
       void this.plugin.newSession({ custom: options, forceNewTab: true, near: this.leaf });
       return;
     }
@@ -3247,7 +3333,7 @@ export class ClaudeView extends ItemView {
 
   private buildCommands(): SlashCommand[] {
     return [
-      ...(this.coordinator.isBusy ? [{
+      ...(this.isBusy ? [{
         category: 'Session',
         name: 'Stop reply',
         description: 'Stop the reply that is running',
