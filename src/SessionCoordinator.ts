@@ -5,8 +5,8 @@ import { killProcess } from './backends/process';
 import { sentenceStart } from './backends';
 import { resolveSpawnCwd } from './backends/modes';
 import { VaultQuery } from './QueryHandler';
-import { BOJU_PREFIX } from './constants';
 import { extractActions, BojuBotAction } from './utils/actionParser';
+import { parseBojuLine } from './utils/bojuLines';
 import {
   StoredSession,
   ChatMessage,
@@ -22,7 +22,7 @@ import {
   titleFromPrompt,
 } from './utils/sessionStorage';
 import { log } from './utils/logger';
-import type { ApiError } from './utils/apiError';
+import { compactFailure, type ApiError } from './utils/apiError';
 import { CliCapabilities, UNKNOWN_CAPABILITIES, has } from './utils/cliCapabilities';
 import { migrateVariantModel, resolveTurnModel, TurnModel } from './utils/agentModels';
 import { needsFreshSessionForChatOnly } from './utils/modeGates';
@@ -592,11 +592,26 @@ export class SessionCoordinator {
     }
 
     this._activeProc = proc;
-    proc.stdout?.resume();
-    proc.on('close', () => {
-      if (!this._procEnded(proc)) return;
-      onDone();
-      this._releaseTurnEndWaiters();
+    // Read the result like a turn's: the process ends either way, so only the
+    // output says whether the compact worked (#473)
+    let apiError: ApiError | null = null;
+    let replyText = '';
+    const ignore = () => { /* not needed for a compact */ };
+    backend.parseStream(proc, {
+      onText: (delta) => { replyText += delta; },
+      onAction: ignore,
+      onToolCall: ignore,
+      onPermissionDenied: ignore,
+      onUsage: ignore,
+      onApiError: (err) => { apiError ??= err; },
+      onError: (err) => log('compact stderr:', err.trim()),
+      onDone: (_sessionId, clean) => {
+        if (!this._procEnded(proc)) return;
+        const failure = compactFailure(apiError, replyText, clean !== false, backend.id === 'claude-code', process.platform);
+        if (failure) onError(failure);
+        else onDone();
+        this._releaseTurnEndWaiters();
+      },
     });
     proc.on('error', (err) => {
       if (!this._procEnded(proc)) return;
@@ -711,12 +726,16 @@ export class SessionCoordinator {
       },
       onQuery: (line) => {
         transcriptReply += line + '\n';
-        try {
-          const q = JSON.parse(line.slice(BOJU_PREFIX.length)) as VaultQuery;
+        // The same parser as actions and replay, so nested "params" are read too (#470)
+        const parsed = parseBojuLine(line);
+        if (parsed && parsed !== 'malformed') {
+          const q = parsed as unknown as VaultQuery;
           pendingQueries.push(q);
           this.emit('turn:query', q);
           log('turn:query — queued:', q.query, q.mode, q.path ?? '');
-        } catch { log('turn:query — malformed line:', line.substring(0, 100)); }
+        } else {
+          log('turn:query — malformed line:', line.substring(0, 100));
+        }
       },
       onToolCall: (tool, input, toolUseId) => {
         toolCalls.push({ tool, input, startedAt: Date.now() });

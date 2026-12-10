@@ -244,3 +244,26 @@ export function unrecognizedModelNotice(model: string, cliVersion: string | null
   const what = model ? `doesn't know ${model} yet` : "doesn't know this model yet";
   return `${cli} ${what}. Replies still work, but token counts may be slightly off. Update Claude Code to clear this warning.`;
 }
+
+/**
+ * Why a compact failed, or null when it worked (#473). It failed when the CLI
+ * reported an API or sign-in error, or when it ended without a clean result.
+ * The reason uses the error cards' wording. Pure — exported for tests.
+ */
+export function compactFailure(
+  apiError: ApiError | null,
+  replyText: string,
+  clean: boolean,
+  isClaudeCode: boolean,
+  platform: string,
+): string | null {
+  const err = apiError ?? (isClaudeCode ? claudeAuthReply(replyText) : null);
+  if (err) {
+    const shown = formatApiError(err, platform);
+    // Sign-in details point at the card's Open terminal button, which a notice hasn't got
+    if (shown.signIn) return `${shown.title}. Sign in again, then compact.`;
+    return shown.details[0] ? `${shown.title}: ${shown.details[0]}` : shown.title;
+  }
+  if (!clean) return "the agent didn't finish the compact";
+  return null;
+}

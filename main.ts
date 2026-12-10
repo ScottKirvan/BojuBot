@@ -46,6 +46,9 @@ interface BackendRuntime {
   stamp: string | null;
 }
 
+/** App-wide localStorage key (shared by every vault, never synced): the agent last picked or used (#464). */
+const LAST_AGENT_KEY = 'bojubot-last-agent';
+
 export default class BojuBotPlugin extends Plugin {
   settings: BojuBotSettings;
   /** Runtime state kept on this computer, outside data.json (#447). */
@@ -936,12 +939,35 @@ export default class BojuBotPlugin extends Plugin {
    */
   async settleNewSessionBackend(): Promise<void> {
     const installed = BACKEND_IDS.filter(id => this.getBinaryPath(id));
-    const id = newSessionBackend(this.settings.backend, installed, this.settings.backendChosen);
+    const id = newSessionBackend(this.settings.backend, installed, this.settings.backendChosen, this.rememberedAgent());
     if (id === this.settings.backend) return;
-    log('New sessions use', id, '- the previous agent is not installed');
+    log('New sessions use', id, '- no agent picked in this vault yet (last used on this computer, or the one installed)');
     this.settings.backend = id;
     await this.saveSettings();
     this.onDefaultBackendChanged();
+  }
+
+  /**
+   * The agent last picked or used in any vault on this computer (#464). Kept in
+   * the app-wide localStorage every vault shares, which never syncs; never in
+   * data.json. Null when none is stored or storage is unavailable.
+   */
+  rememberedAgent(): BackendId | null {
+    try {
+      const id = window.localStorage.getItem(LAST_AGENT_KEY);
+      return id && isBackendId(id) ? id : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Remember `id` as the agent last picked or used on this computer (#464). */
+  rememberAgent(id: BackendId): void {
+    try {
+      window.localStorage.setItem(LAST_AGENT_KEY, id);
+    } catch (e) {
+      log('Failed to remember the last agent:', e);
+    }
   }
 
   /** Settings changed the backend for new sessions. */

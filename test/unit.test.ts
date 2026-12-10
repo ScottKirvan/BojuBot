@@ -21,7 +21,7 @@ import { titleFromPrompt, saveSession, saveSessionAtTop, loadAllSessions, delete
 import { estimateTokens, formatTokenCount } from '../src/utils/logger';
 import { parseStreamOutput, permissionArgs, buildSpawnArgs, claudeCodeBackend, CLAUDE_CODE_ORIENTATION } from '../src/backends/claudeCode';
 import { canWrite, resolveSpawnCwd, modeChangeNotice } from '../src/backends/modes';
-import { splitBojuLines, nextFenceState, fencedLines, parseBojuLine, liveBojuObjects, FenceTracker } from '../src/utils/bojuLines';
+import { splitBojuLines, nextFenceState, fencedLines, parseBojuLine, liveBojuObjects, FenceTracker, flattenParams } from '../src/utils/bojuLines';
 import { renderOrientation, applyModeTags } from '../src/utils/orientation';
 import { queueSystemNote, joinSystemNotes, dropSystemNote, hasSystemNote } from '../src/utils/systemNotes';
 import { settingsNote, agentSkillsFolder, memoryInstruction, compactionInstruction, contextFileBlock, vaultTreeBlock } from '../src/utils/settingsNotes';
@@ -44,7 +44,7 @@ import { agentModelIndicatorText, collapseEffortVariants, migrateVariantModel, m
 import { previewForDisplay, composeStreamingText } from '../src/utils/streamPreview';
 import { extractResultText } from '../src/utils/planUsage';
 import { extractToolDetail, contextGenStatusForTool } from '../src/utils/toolFormatting';
-import { parseApiError, formatApiError, ApiError, parseUnrecognizedModel, unrecognizedModelNotice, claudeAuthFailure, claudeAuthReply, isAgyAuthFailure, CLAUDE_AUTH, AGY_AUTH, CLAUDE_SIGN_IN_HELP_URL, AGY_SIGN_IN_HELP_URL } from '../src/utils/apiError';
+import { parseApiError, formatApiError, ApiError, parseUnrecognizedModel, unrecognizedModelNotice, claudeAuthFailure, claudeAuthReply, isAgyAuthFailure, CLAUDE_AUTH, AGY_AUTH, CLAUDE_SIGN_IN_HELP_URL, AGY_SIGN_IN_HELP_URL, compactFailure } from '../src/utils/apiError';
 import { parseCliCapabilities, has, formatCliVersion, UNKNOWN_CAPABILITIES, CliCapabilities } from '../src/utils/cliCapabilities';
 import { fileStamp } from '../src/utils/fileStamp';
 import { extractActions, BojuBotAction } from '../src/utils/actionParser';
@@ -6855,6 +6855,18 @@ describe('newSessionBackend', () => {
     assert.equal(newSessionBackend('claude-code', [], false), 'claude-code');
     assert.equal(newSessionBackend('antigravity', [], true), 'antigravity');
   });
+  test('a vault with no agent picked starts on the one last used on this computer (#464)', () => {
+    assert.equal(newSessionBackend('claude-code', ['claude-code', 'antigravity'], false, 'antigravity'), 'antigravity');
+    assert.equal(newSessionBackend('antigravity', ['claude-code', 'antigravity'], false, 'claude-code'), 'claude-code');
+  });
+  test('the remembered agent only counts when it is installed', () => {
+    assert.equal(newSessionBackend('claude-code', ['claude-code'], false, 'antigravity'), 'claude-code');
+    assert.equal(newSessionBackend('antigravity', [], false, 'claude-code'), 'antigravity');
+  });
+  test("the vault's own pick wins over the remembered agent", () => {
+    assert.equal(newSessionBackend('claude-code', ['claude-code', 'antigravity'], true, 'antigravity'), 'claude-code');
+    assert.equal(newSessionBackend('claude-code', ['claude-code', 'antigravity'], false, null), 'claude-code');
+  });
 });
 
 describe('modeForAgentSwitch', () => {
@@ -7829,5 +7841,61 @@ describe('orientation skills section (#460)', () => {
     for (const field of ['category', 'description', 'autorun', 'params', 'obsidianmd_note', 'SKILL.md', '$ARGUMENTS']) {
       assert.ok(ref.includes(field), field);
     }
+  });
+});
+
+describe('compactFailure (#473)', () => {
+  const api = (status: number | null, message: string, errorCode: string | null = null): ApiError => ({ status, message, errorCode, raw: `API Error: ${status} ${message}` });
+
+  test('a clean compact with no error worked', () => {
+    assert.equal(compactFailure(null, 'Compacted.', true, true, 'win32'), null);
+    assert.equal(compactFailure(null, '', true, false, 'win32'), null);
+  });
+
+  test('an API error fails it, with the error card title and first detail', () => {
+    assert.equal(compactFailure(api(429, 'Rate limited'), '', true, true, 'win32'), 'API error (429): Rate limited');
+    assert.equal(compactFailure(api(null, 'Overloaded'), '', false, true, 'win32'), 'API error: Overloaded');
+  });
+
+  test('a sign-in failure says to sign in again, not to click a button a notice lacks', () => {
+    const msg = compactFailure(api(401, 'Invalid authentication credentials', CLAUDE_AUTH), '', false, true, 'win32');
+    assert.equal(msg, "Claude Code couldn't verify your login. Sign in again, then compact.");
+    assert.doesNotMatch(msg ?? '', /Open terminal/);
+  });
+
+  test('a Claude Code sign-in failure that came back as the whole reply fails it', () => {
+    assert.equal(compactFailure(null, 'Not logged in · Please run /login', true, true, 'win32'), "Claude Code isn't signed in. Sign in again, then compact.");
+    assert.equal(compactFailure(null, 'Not logged in · Please run /login', true, false, 'win32'), null);
+  });
+
+  test('ending without a clean result fails it', () => {
+    assert.equal(compactFailure(null, '', false, true, 'win32'), "the agent didn't finish the compact");
+  });
+});
+
+describe('flattenParams (#470)', () => {
+  test('arguments nested in "params" are read at the top level', () => {
+    assert.deepEqual(flattenParams({ query: 'file-list', params: { folder: 'Projects' }, mode: 'show' }), { folder: 'Projects', query: 'file-list', mode: 'show' });
+    assert.deepEqual(flattenParams({ action: 'open-file', params: { path: 'a.md' } }), { path: 'a.md', action: 'open-file' });
+  });
+
+  test('a top-level field wins over a nested one', () => {
+    assert.deepEqual(flattenParams({ query: 'search', text: 'top', params: { text: 'nested', folder: 'X' } }), { text: 'top', folder: 'X', query: 'search' });
+  });
+
+  test('anything without a params object is unchanged', () => {
+    const flat = { query: 'tags', path: 'a.md' };
+    assert.equal(flattenParams(flat), flat);
+    for (const params of ['x', 3, null, ['a']]) {
+      const obj = { action: 'show-notice', params };
+      assert.equal(flattenParams(obj), obj, String(params));
+    }
+  });
+
+  test('parseBojuLine flattens, so actions, queries and replay all read nested arguments', () => {
+    assert.deepEqual(parseBojuLine('@@BOJU {"query":"file-list","params":{"folder":"Projects"},"mode":"show"}'), { folder: 'Projects', query: 'file-list', mode: 'show' });
+    assert.deepEqual(extractActions('@@BOJU {"action":"open-file","params":{"path":"Notes/a.md"}}\n').actions, [{ path: 'Notes/a.md', action: 'open-file' }]);
+    assert.equal(parseBojuLine('@@BOJU [1]'), 'malformed');
+    assert.equal(parseBojuLine('plain text'), null);
   });
 });
