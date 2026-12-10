@@ -282,6 +282,8 @@ export class ClaudeView extends ItemView {
     this.coordinator.on('session:started', () => {
       this.plugin.state.startedSessionCount += 1;
       this.plugin.saveState();
+      // A new vault starts on the agent last used on this computer (#464)
+      this.plugin.rememberAgent(this.coordinator.backendId);
       if (this.coordinator.backendId === this.plugin.settings.backend && !this.plugin.settings.backendChosen) {
         this.plugin.settings.backendChosen = true;
         void this.plugin.saveSettings();
@@ -2391,6 +2393,7 @@ export class ClaudeView extends ItemView {
     this.plugin.settings.backend = id;
     this.plugin.settings.backendChosen = true;
     await this.plugin.saveSettings();
+    this.plugin.rememberAgent(id);
     this.plugin.onDefaultBackendChanged();
     await this.onOpen();
   }
@@ -3182,6 +3185,7 @@ export class ClaudeView extends ItemView {
       new Notice('Failed to save model setting. Please try again.');
       return;
     }
+    this.plugin.rememberAgent(id);
 
     if (action === 'switch-model') {
       // The session continues — every turn passes --model alongside --resume

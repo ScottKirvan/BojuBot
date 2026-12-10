@@ -196,12 +196,20 @@ export function agentModelIndicatorText(agentName: string, modelName: string, ef
 }
 
 /**
- * The agent new sessions use. Once the user has picked or used one it stays,
- * installed or not. Until then BojuBot follows what's installed: the current
- * agent when it is, else the first installed one (`installed` in BACKEND_IDS
- * order), else the current agent.
+ * The agent new sessions use. Once the user has picked or used one in this
+ * vault it stays, installed or not. Until then BojuBot follows the agent last
+ * picked or used in any vault on this computer (`remembered`, #464) when it's
+ * installed, then the current agent when it is, else the first installed one
+ * (`installed` in BACKEND_IDS order), else the current agent.
  */
-export function newSessionBackend(current: BackendId, installed: readonly BackendId[], chosen: boolean): BackendId {
-  if (chosen || installed.includes(current)) return current;
+export function newSessionBackend(
+  current: BackendId,
+  installed: readonly BackendId[],
+  chosen: boolean,
+  remembered: BackendId | null = null,
+): BackendId {
+  if (chosen) return current;
+  if (remembered && installed.includes(remembered)) return remembered;
+  if (installed.includes(current)) return current;
   return installed[0] ?? current;
 }

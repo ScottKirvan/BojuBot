@@ -6855,6 +6855,18 @@ describe('newSessionBackend', () => {
     assert.equal(newSessionBackend('claude-code', [], false), 'claude-code');
     assert.equal(newSessionBackend('antigravity', [], true), 'antigravity');
   });
+  test('a vault with no agent picked starts on the one last used on this computer (#464)', () => {
+    assert.equal(newSessionBackend('claude-code', ['claude-code', 'antigravity'], false, 'antigravity'), 'antigravity');
+    assert.equal(newSessionBackend('antigravity', ['claude-code', 'antigravity'], false, 'claude-code'), 'claude-code');
+  });
+  test('the remembered agent only counts when it is installed', () => {
+    assert.equal(newSessionBackend('claude-code', ['claude-code'], false, 'antigravity'), 'claude-code');
+    assert.equal(newSessionBackend('antigravity', [], false, 'claude-code'), 'antigravity');
+  });
+  test("the vault's own pick wins over the remembered agent", () => {
+    assert.equal(newSessionBackend('claude-code', ['claude-code', 'antigravity'], true, 'antigravity'), 'claude-code');
+    assert.equal(newSessionBackend('claude-code', ['claude-code', 'antigravity'], false, null), 'claude-code');
+  });
 });
 
 describe('modeForAgentSwitch', () => {
