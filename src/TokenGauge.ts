@@ -131,12 +131,19 @@ export class TokenGauge {
       new Notice(`${brandName()}: no active session to compact.`);
       return;
     }
-    this.contextTokens = 0;
-    this.update(0);
+    // Empty only once the compact has worked; a failed one leaves the gauge as it was (#473)
+    const before = this.contextTokens;
     new Notice(`${brandName()}: compacting session…`);
     this.host.compact(
-      () => new Notice(`${brandName()}: session compacted.`),
-      (message) => new Notice(`${brandName()}: compaction failed — ${message}`),
+      () => {
+        this.contextTokens = 0;
+        this.update(0);
+        new Notice(`${brandName()}: session compacted.`);
+      },
+      (message) => {
+        this.contextTokens = before;
+        new Notice(`${brandName()}: compaction failed — ${message}`);
+      },
     );
   }
 }

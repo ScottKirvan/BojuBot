@@ -44,7 +44,7 @@ import { agentModelIndicatorText, collapseEffortVariants, migrateVariantModel, m
 import { previewForDisplay, composeStreamingText } from '../src/utils/streamPreview';
 import { extractResultText } from '../src/utils/planUsage';
 import { extractToolDetail, contextGenStatusForTool } from '../src/utils/toolFormatting';
-import { parseApiError, formatApiError, ApiError, parseUnrecognizedModel, unrecognizedModelNotice, claudeAuthFailure, claudeAuthReply, isAgyAuthFailure, CLAUDE_AUTH, AGY_AUTH, CLAUDE_SIGN_IN_HELP_URL, AGY_SIGN_IN_HELP_URL } from '../src/utils/apiError';
+import { parseApiError, formatApiError, ApiError, parseUnrecognizedModel, unrecognizedModelNotice, claudeAuthFailure, claudeAuthReply, isAgyAuthFailure, CLAUDE_AUTH, AGY_AUTH, CLAUDE_SIGN_IN_HELP_URL, AGY_SIGN_IN_HELP_URL, compactFailure } from '../src/utils/apiError';
 import { parseCliCapabilities, has, formatCliVersion, UNKNOWN_CAPABILITIES, CliCapabilities } from '../src/utils/cliCapabilities';
 import { fileStamp } from '../src/utils/fileStamp';
 import { extractActions, BojuBotAction } from '../src/utils/actionParser';
@@ -7829,5 +7829,34 @@ describe('orientation skills section (#460)', () => {
     for (const field of ['category', 'description', 'autorun', 'params', 'obsidianmd_note', 'SKILL.md', '$ARGUMENTS']) {
       assert.ok(ref.includes(field), field);
     }
+  });
+});
+
+describe('compactFailure (#473)', () => {
+  const api = (status: number | null, message: string, errorCode: string | null = null): ApiError => ({ status, message, errorCode, raw: `API Error: ${status} ${message}` });
+
+  test('a clean compact with no error worked', () => {
+    assert.equal(compactFailure(null, 'Compacted.', true, true, 'win32'), null);
+    assert.equal(compactFailure(null, '', true, false, 'win32'), null);
+  });
+
+  test('an API error fails it, with the error card title and first detail', () => {
+    assert.equal(compactFailure(api(429, 'Rate limited'), '', true, true, 'win32'), 'API error (429): Rate limited');
+    assert.equal(compactFailure(api(null, 'Overloaded'), '', false, true, 'win32'), 'API error: Overloaded');
+  });
+
+  test('a sign-in failure says to sign in again, not to click a button a notice lacks', () => {
+    const msg = compactFailure(api(401, 'Invalid authentication credentials', CLAUDE_AUTH), '', false, true, 'win32');
+    assert.equal(msg, "Claude Code couldn't verify your login. Sign in again, then compact.");
+    assert.doesNotMatch(msg ?? '', /Open terminal/);
+  });
+
+  test('a Claude Code sign-in failure that came back as the whole reply fails it', () => {
+    assert.equal(compactFailure(null, 'Not logged in · Please run /login', true, true, 'win32'), "Claude Code isn't signed in. Sign in again, then compact.");
+    assert.equal(compactFailure(null, 'Not logged in · Please run /login', true, false, 'win32'), null);
+  });
+
+  test('ending without a clean result fails it', () => {
+    assert.equal(compactFailure(null, '', false, true, 'win32'), "the agent didn't finish the compact");
   });
 });
