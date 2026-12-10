@@ -1,6 +1,6 @@
 ## Vault Query — Full Reference
 
-@@BOJU {"query":"<type>",...params,"mode":"show"|"inject"} — emit on its own line.
+@@BOJU {"query":"<type>","<argument>":"<value>",...,"mode":"show"|"inject"} — emit on its own line. Arguments go at the top level, never inside a "params" object.
 
 mode:
 - show: result displayed to user as a collapsible card

@@ -5,8 +5,8 @@ import { killProcess } from './backends/process';
 import { sentenceStart } from './backends';
 import { resolveSpawnCwd } from './backends/modes';
 import { VaultQuery } from './QueryHandler';
-import { BOJU_PREFIX } from './constants';
 import { extractActions, BojuBotAction } from './utils/actionParser';
+import { parseBojuLine } from './utils/bojuLines';
 import {
   StoredSession,
   ChatMessage,
@@ -726,12 +726,16 @@ export class SessionCoordinator {
       },
       onQuery: (line) => {
         transcriptReply += line + '\n';
-        try {
-          const q = JSON.parse(line.slice(BOJU_PREFIX.length)) as VaultQuery;
+        // The same parser as actions and replay, so nested "params" are read too (#470)
+        const parsed = parseBojuLine(line);
+        if (parsed && parsed !== 'malformed') {
+          const q = parsed as unknown as VaultQuery;
           pendingQueries.push(q);
           this.emit('turn:query', q);
           log('turn:query — queued:', q.query, q.mode, q.path ?? '');
-        } catch { log('turn:query — malformed line:', line.substring(0, 100)); }
+        } else {
+          log('turn:query — malformed line:', line.substring(0, 100));
+        }
       },
       onToolCall: (tool, input, toolUseId) => {
         toolCalls.push({ tool, input, startedAt: Date.now() });

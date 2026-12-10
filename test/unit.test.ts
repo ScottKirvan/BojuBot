@@ -21,7 +21,7 @@ import { titleFromPrompt, saveSession, saveSessionAtTop, loadAllSessions, delete
 import { estimateTokens, formatTokenCount } from '../src/utils/logger';
 import { parseStreamOutput, permissionArgs, buildSpawnArgs, claudeCodeBackend, CLAUDE_CODE_ORIENTATION } from '../src/backends/claudeCode';
 import { canWrite, resolveSpawnCwd, modeChangeNotice } from '../src/backends/modes';
-import { splitBojuLines, nextFenceState, fencedLines, parseBojuLine, liveBojuObjects, FenceTracker } from '../src/utils/bojuLines';
+import { splitBojuLines, nextFenceState, fencedLines, parseBojuLine, liveBojuObjects, FenceTracker, flattenParams } from '../src/utils/bojuLines';
 import { renderOrientation, applyModeTags } from '../src/utils/orientation';
 import { queueSystemNote, joinSystemNotes, dropSystemNote, hasSystemNote } from '../src/utils/systemNotes';
 import { settingsNote, agentSkillsFolder, memoryInstruction, compactionInstruction, contextFileBlock, vaultTreeBlock } from '../src/utils/settingsNotes';
@@ -7858,5 +7858,32 @@ describe('compactFailure (#473)', () => {
 
   test('ending without a clean result fails it', () => {
     assert.equal(compactFailure(null, '', false, true, 'win32'), "the agent didn't finish the compact");
+  });
+});
+
+describe('flattenParams (#470)', () => {
+  test('arguments nested in "params" are read at the top level', () => {
+    assert.deepEqual(flattenParams({ query: 'file-list', params: { folder: 'Projects' }, mode: 'show' }), { folder: 'Projects', query: 'file-list', mode: 'show' });
+    assert.deepEqual(flattenParams({ action: 'open-file', params: { path: 'a.md' } }), { path: 'a.md', action: 'open-file' });
+  });
+
+  test('a top-level field wins over a nested one', () => {
+    assert.deepEqual(flattenParams({ query: 'search', text: 'top', params: { text: 'nested', folder: 'X' } }), { text: 'top', folder: 'X', query: 'search' });
+  });
+
+  test('anything without a params object is unchanged', () => {
+    const flat = { query: 'tags', path: 'a.md' };
+    assert.equal(flattenParams(flat), flat);
+    for (const params of ['x', 3, null, ['a']]) {
+      const obj = { action: 'show-notice', params };
+      assert.equal(flattenParams(obj), obj, String(params));
+    }
+  });
+
+  test('parseBojuLine flattens, so actions, queries and replay all read nested arguments', () => {
+    assert.deepEqual(parseBojuLine('@@BOJU {"query":"file-list","params":{"folder":"Projects"},"mode":"show"}'), { folder: 'Projects', query: 'file-list', mode: 'show' });
+    assert.deepEqual(extractActions('@@BOJU {"action":"open-file","params":{"path":"Notes/a.md"}}\n').actions, [{ path: 'Notes/a.md', action: 'open-file' }]);
+    assert.equal(parseBojuLine('@@BOJU [1]'), 'malformed');
+    assert.equal(parseBojuLine('plain text'), null);
   });
 });

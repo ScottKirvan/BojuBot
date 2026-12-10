@@ -1,6 +1,6 @@
 ## UI Bridge — Full Reference
 
-@@BOJU {"action":"<name>",...params} — emit on its own line; intercepted by BojuBot, never shown to user.
+@@BOJU {"action":"<name>","<argument>":"<value>",...} — emit on its own line; intercepted by BojuBot, never shown to user. Arguments go at the top level, never inside a "params" object.
 
 Actions:
 - open-file(path): open note in current leaf

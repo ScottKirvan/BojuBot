@@ -59,18 +59,33 @@ export function fencedLines(text: string, tracker: FenceTracker = { open: null }
   return out;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Arguments an agent nested in a `params` object, moved to the top level where
+ * actions and queries read them (#470): `{"query":"file-list","params":{"folder":"X"}}`
+ * reads as `{"query":"file-list","folder":"X"}`. A top-level field wins over a
+ * nested one of the same name. Anything else is returned unchanged.
+ */
+export function flattenParams(obj: Record<string, unknown>): Record<string, unknown> {
+  const { params, ...rest } = obj;
+  if (!isPlainObject(params)) return obj;
+  return { ...params, ...rest };
+}
+
 /**
  * Parse one line as a protocol line: null when it doesn't start with the
- * prefix, 'malformed' when what follows isn't a JSON object, else the object.
+ * prefix, 'malformed' when what follows isn't a JSON object, else the object,
+ * with arguments nested in `params` moved to the top level (flattenParams()).
  * Says nothing about fences: callers check that first (fencedLines()).
  */
 export function parseBojuLine(line: string): Record<string, unknown> | 'malformed' | null {
   if (!line.startsWith(BOJU_PREFIX)) return null;
   try {
     const parsed: unknown = JSON.parse(line.slice(BOJU_PREFIX.length));
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : 'malformed';
+    return isPlainObject(parsed) ? flattenParams(parsed) : 'malformed';
   } catch {
     return 'malformed';
   }
